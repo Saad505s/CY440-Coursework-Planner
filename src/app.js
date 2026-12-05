@@ -135,7 +135,9 @@ function route() {
   const onAssignments = location.hash === "#all-assignments";
   auth.hidden = loggedIn;
   dashboard.hidden = !loggedIn || onAssignments;
+  if (assignmentsPage) {
   assignmentsPage.hidden = !loggedIn || !onAssignments;
+}
 }
 window.addEventListener("hashchange", route);
 
@@ -450,7 +452,9 @@ function createAssignmentRow(task) {
 
 // Render the assignments page table from the current search and priority filter.
 function renderAssignments() {
-  const searchTerm = pageSearchInput.value.trim().toLowerCase();
+  if (!pageAssignmentList || !pageEmptyMessage) return;
+
+  const searchTerm = pageSearchInput ? pageSearchInput.value.trim().toLowerCase() : "";
 
   const visible = assignments.filter((task) => {
     const matchesPriority = priorityFilter === "All" || task.priority === priorityFilter;
@@ -467,7 +471,11 @@ function renderAssignments() {
     ? "No assignments yet. Add one from the overview."
     : "No assignments match your search or filter.";
 
-  filterButton.textContent = priorityFilter === "All" ? "Filter ▾" : "Filter: " + priorityFilter + " ▾";
+  if (filterButton) {
+    filterButton.textContent = priorityFilter === "All"
+      ? "Filter ▾"
+      : "Filter: " + priorityFilter + " ▾";
+  }
 }
 
 // ---------- Event listeners ----------
@@ -480,22 +488,28 @@ window.addEventListener("click", () => {
 });
 
 // Filter menu
-filterButton.addEventListener("click", (e) => {
-  e.stopPropagation();
-  filterMenu.classList.toggle("show");
-});
-
-filterMenu.querySelectorAll("button[data-priority]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    priorityFilter = btn.dataset.priority;
-    filterMenu.classList.remove("show");
-    renderAssignments();
+if (filterButton && filterMenu) {
+  filterButton.addEventListener("click", (e) => {
+    e.stopPropagation();
+    filterMenu.classList.toggle("show");
   });
-});
+
+  filterMenu.querySelectorAll("button[data-priority]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      priorityFilter = btn.dataset.priority;
+      filterMenu.classList.remove("show");
+      renderAssignments();
+    });
+  });
+}
 
 // Search on the dashboard and on the assignments page
-quickSearchInput.addEventListener("input", renderQuickList);
-pageSearchInput.addEventListener("input", renderAssignments);
+if (quickSearchInput) {
+  quickSearchInput.addEventListener("input", renderQuickList);
+}
+if (pageSearchInput) {
+  pageSearchInput.addEventListener("input", renderAssignments);
+}
 
 // Save assignment (add or edit)
 form.addEventListener("submit", async (event) => {
@@ -505,7 +519,7 @@ form.addEventListener("submit", async (event) => {
   const title = titleInput.value.trim();
   const course = courseInput.value.trim();
   const dueDate = dueDateInput.value;
-  const priority = priorityInput.value; // "" means no priority
+  const priority = priorityInput ? priorityInput.value : ""; // "" means no priority
 
   // validation.js loads before app.js, so its functions are available here.
   let isValid;
@@ -632,8 +646,12 @@ setupAuthListener(
     priorityFilter = "All";
     accountEmail.textContent = "";
     accountInitial.textContent = "";
-    quickSearchInput.value = "";
-    pageSearchInput.value = "";
+    if (quickSearchInput) {
+  quickSearchInput.value = "";
+}
+if (pageSearchInput) {
+  pageSearchInput.value = "";
+}
 
     resetAssignmentForm();
     renderAll();
