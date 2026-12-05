@@ -1,435 +1,646 @@
-// Find the account forms, assignment dashboard, and their controls.
+// src/app.js
+import { registerUser, loginUser, logoutUser, setupAuthListener } from './auth.js';
+import { db } from './firebase.js';
+import {
+  collection,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  getDocs,
+  query,
+  where
+} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+// Views
 const auth = document.getElementById("auth");
 const dashboard = document.getElementById("dashboard");
+const assignmentsPage = document.getElementById("assignmentsPage");
+
+// Account forms
 const registerPanel = document.getElementById("registerPanel");
 const loginPanel = document.getElementById("loginPanel");
 const registerForm = document.getElementById("registerForm");
 const loginForm = document.getElementById("loginForm");
 const registerEmail = document.getElementById("registerEmail");
+const registerPassword = document.getElementById("registerPassword");
 const loginEmail = document.getElementById("loginEmail");
 const loginPassword = document.getElementById("loginPassword");
+const registerMessage = document.getElementById("registerMessage");
+const loginMessage = document.getElementById("loginMessage");
+
+// Assignment editor (on the dashboard)
 const form = document.getElementById("assignmentForm");
 const titleInput = document.getElementById("title");
 const courseInput = document.getElementById("course");
 const dueDateInput = document.getElementById("dueDate");
+const priorityInput = document.getElementById("priority");
 const submitButton = form.querySelector('button[type="submit"]');
 const editorTitle = document.getElementById("editorTitle");
+const message = document.getElementById("message");
+
+// Account header
 const accountEmail = document.getElementById("accountEmail");
 const accountInitial = document.getElementById("accountInitial");
+
+// Dashboard widgets
 const weekChart = document.getElementById("weekChart");
 const completionRing = document.getElementById("completionRing");
-const searchInput = document.getElementById("searchInput");
-const assignmentList = document.getElementById("assignmentList");
-const emptyMessage = document.getElementById("emptyMessage");
-const message = document.getElementById("message");
-const registerMessage = document.getElementById("registerMessage");
-const loginMessage = document.getElementById("loginMessage");
 
-// Keep the signed-in account and its current form state in memory.
+// Dashboard quick view ("My Assignments" panel)
+const quickSearchInput = document.getElementById("searchInput");
+const quickList = document.getElementById("assignmentList");
+const quickEmptyMessage = document.getElementById("emptyMessage");
+
+// Assignments page
+const pageSearchInput = document.getElementById("pageSearch");
+const pageAssignmentList = document.getElementById("pageAssignmentList");
+const pageEmptyMessage = document.getElementById("pageEmpty");
+const filterButton = document.getElementById("filterBtn");
+const filterMenu = document.getElementById("filterMenu");
+
+// In-memory state
 let currentUser = null;
 let assignments = [];
-let editingIndex = null;
+let editingId = null;     // Firestore document ID of the assignment being edited
+let priorityFilter = "All";
 
+// ---------- Helpers ----------
 // Format local calendar dates for validation and the rolling seven-day chart.
 function dateKey(date) {
-    return [
-        date.getFullYear(),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0")
-    ].join("-");
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0")
+  ].join("-");
 }
 
 function today() {
-    return dateKey(new Date());
+  return dateKey(new Date());
 }
 
-// Format saved date-only values without shifting their day by time zone.
 const dueDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 function formatDueDate(value) {
-    const date = new Date(value + "T00:00:00Z");
-    return Number.isNaN(date.getTime()) ? value : dueDateFormat.format(date);
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isNaN(date.getTime()) ? value : dueDateFormat.format(date);
 }
 
-// Display feedback the same way on all three forms.
+// Escape user-entered text before it goes into innerHTML.
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[ch]);
+}
+
+// Display feedback the same way on all forms.
 function showMessage(element, text, isError = false) {
-    element.textContent = text;
-    element.classList.toggle("error", isError);
+  element.textContent = text;
+  element.classList.toggle("error", isError);
 }
 
-// Use separate storage keys for each account and its assignments.
-function accountKey(email) {
-    return "studentTaskTrackerDraft:account:" + email;
+// Turn Firebase error codes into readable text.
+const AUTH_ERRORS = {
+  "auth/email-already-in-use": "An account with that email already exists.",
+  "auth/invalid-email": "Enter a valid email address.",
+  "auth/weak-password": "Password must be at least 6 characters.",
+  "auth/invalid-credential": "Invalid email or password.",
+  "auth/wrong-password": "Invalid email or password.",
+  "auth/user-not-found": "Invalid email or password.",
+  "auth/too-many-requests": "Too many attempts. Try again later.",
+  "auth/network-request-failed": "Network error. Check your connection.",
+  "auth/operation-not-allowed": "Email sign-in is not enabled for this project."
+};
+
+function friendlyAuthError(error, fallback = "Something went wrong. Please try again.") {
+  return AUTH_ERRORS[error.code] || fallback;
 }
 
-function assignmentKey(email) {
-    return "studentTaskTrackerDraft:assignments:" + email;
+// Shared search rule for the dashboard list and the assignments page.
+function matchesSearch(task, searchTerm) {
+  return task.title.toLowerCase().includes(searchTerm) ||
+    task.course.toLowerCase().includes(searchTerm);
 }
 
-function loadAssignments(email) {
-    const tasks = JSON.parse(localStorage.getItem(assignmentKey(email)) || "[]");
-    if (!Array.isArray(tasks)) {
-        throw new Error("Invalid assignment list");
-    }
-    return tasks;
+// ---------- Views ----------
+
+// One place decides which view is visible. Called on login, logout, and hash changes.
+function route() {
+  const loggedIn = currentUser !== null;
+  const onAssignments = location.hash === "#all-assignments";
+  auth.hidden = loggedIn;
+  dashboard.hidden = !loggedIn || onAssignments;
+  assignmentsPage.hidden = !loggedIn || !onAssignments;
 }
-
-// Clear the draft after a successful save or when leaving an account.
-function resetAssignmentForm() {
-    editingIndex = null;
-    form.reset();
-    dueDateInput.min = today();
-    editorTitle.textContent = "New assignment";
-    submitButton.textContent = "Add Assignment";
-}
-
-// Keep the existing rows when searching so typing stays responsive.
-function filterAssignments() {
-    const query = searchInput.value.trim().toLowerCase();
-    let matches = 0;
-    assignments.forEach(function(task, index) {
-        const isMatch = task.title.toLowerCase().includes(query) ||
-            task.course.toLowerCase().includes(query);
-        assignmentList.children[index].hidden = !isMatch;
-        if (isMatch) matches++;
-    });
-    emptyMessage.hidden = matches > 0;
-    emptyMessage.textContent = assignments.length === 0
-        ? "No assignments yet. Add your first assignment above!"
-        : "No assignments match your search.";
-}
-
-// Update the dashboard from the current account's full assignment list.
-function renderOverview() {
-    const start = new Date();
-    const days = new Map();
-    for (let offset = 0; offset < 7; offset++) {
-        const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + offset);
-        days.set(dateKey(date), { label: weekdayFormat.format(date), count: 0 });
-    }
-
-    let completed = 0;
-    let overdue = 0;
-    let upcoming = 0;
-    let dueThisWeek = 0;
-    let nextTask = null;
-    const firstDay = dateKey(start);
-
-    for (const task of assignments) {
-        if (task.completed) {
-            completed++;
-        } else if (task.dueDate < firstDay) {
-            overdue++;
-        } else {
-            upcoming++;
-            if (!nextTask || task.dueDate < nextTask.dueDate) nextTask = task;
-
-            const day = days.get(task.dueDate);
-            if (day) {
-                day.count++;
-                dueThisWeek++;
-            }
-        }
-    }
-
-    document.getElementById("weekTotal").textContent = String(dueThisWeek);
-    renderWeekChart(days, firstDay);
-    renderCompletion(completed, upcoming, overdue);
-
-    document.getElementById("nextTitle").textContent = nextTask ? nextTask.title : "Nothing upcoming";
-    document.getElementById("nextDetails").textContent = nextTask
-        ? nextTask.course + " · " + formatDueDate(nextTask.dueDate)
-        : "Upcoming assignments will appear here.";
-}
-
-// Give each date a bar scaled to the busiest day in the chart.
-function renderWeekChart(days, firstDay) {
-    weekChart.replaceChildren();
-    const maxCount = Math.max(1, ...Array.from(days.values(), day => day.count));
-
-    for (const [date, day] of days) {
-        const item = document.createElement("li");
-        item.classList.toggle("today", date === firstDay);
-        item.setAttribute("aria-label", formatDueDate(date) + ": " + day.count + " due");
-
-        const count = document.createElement("span");
-        count.className = "bar-count";
-        count.textContent = String(day.count);
-
-        const track = document.createElement("span");
-        track.className = "bar-track";
-        const fill = document.createElement("span");
-        fill.className = "bar-fill";
-        fill.style.setProperty("--bar-fill", (day.count / maxCount * 100) + "%");
-        track.appendChild(fill);
-
-        const label = document.createElement("span");
-        label.className = "day-label";
-        label.textContent = day.label;
-
-        item.append(count, track, label);
-        weekChart.appendChild(item);
-    }
-}
-
-// Set the ring boundaries and keep the same totals available as text.
-function renderCompletion(completed, upcoming, overdue) {
-    const total = completed + upcoming + overdue;
-    const completedPercent = total ? completed / total * 100 : 0;
-    const upcomingEnd = total ? (completed + upcoming) / total * 100 : 0;
-
-    completionRing.style.setProperty("--completed-end", completedPercent + "%");
-    completionRing.style.setProperty("--upcoming-end", upcomingEnd + "%");
-    completionRing.style.setProperty("--ring-end", total ? "100%" : "0%");
-    document.getElementById("completionPercent").textContent = Math.round(completedPercent) + "%";
-    document.getElementById("completedCount").textContent = String(completed);
-    document.getElementById("upcomingCount").textContent = String(upcoming);
-    document.getElementById("overdueCount").textContent = String(overdue);
-}
-
-// Build the columns with text nodes so student input stays plain text.
-function createAssignmentDetails(task) {
-    const details = document.createElement("div");
-    details.className = "assignment-details";
-
-    const title = document.createElement("span");
-    title.className = "assignment-title";
-    title.textContent = task.title;
-
-    const course = document.createElement("span");
-    course.className = "assignment-course";
-    course.textContent = task.course;
-
-    const date = document.createElement("time");
-    date.className = "assignment-date";
-    date.dateTime = task.dueDate;
-    date.textContent = formatDueDate(task.dueDate);
-
-    details.append(title, course, date);
-    return details;
-}
-
-
-// Use the same rendering code for login, creation, edits, and completion.
-function renderAssignments() {
-    assignmentList.replaceChildren();
-    const displayedAssignments = assignments;
-
-    assignments.forEach(function(task, index) {
-        const item = document.createElement("li");
-        const details = createAssignmentDetails(task);
-        item.classList.toggle("completed", Boolean(task.completed));
-
-        const editButton = document.createElement("button");
-        editButton.type = "button";
-        editButton.className = "button secondary";
-        editButton.textContent = "Edit";
-        editButton.addEventListener("click", function() {
-            if (!currentUser || assignments !== displayedAssignments) return;
-
-            // Fill the form with the selected assignment.
-            editingIndex = index;
-            titleInput.value = task.title;
-            courseInput.value = task.course;
-            dueDateInput.value = task.dueDate;
-            dueDateInput.min = today();
-            editorTitle.textContent = "Edit assignment";
-            submitButton.textContent = "Save Changes";
-            showMessage(message, "");
-            titleInput.focus();
-        });
-
-        const completeButton = document.createElement("button");
-        completeButton.type = "button";
-        completeButton.className = "button complete-button";
-        completeButton.textContent = task.completed ? "Completed" : "Complete";
-        completeButton.disabled = Boolean(task.completed);
-        completeButton.addEventListener("click", function() {
-            if (!currentUser || assignments !== displayedAssignments || task.completed) return;
-
-            // Save a copy so a failed write leaves the visible status unchanged.
-            const updated = [...assignments];
-            updated[index] = { ...task, completed: true };
-            if (saveAssignments(updated)) {
-                showMessage(message, "Assignment completed.");
-            }
-        });
-
-        const actions = document.createElement("div");
-        actions.className = "assignment-actions";
-        actions.append(editButton, completeButton);
-        item.append(details, actions);
-        assignmentList.appendChild(item);
-    });
-
-    filterAssignments();
-    renderOverview();
-}
-
-// Update the visible list only after the browser accepts the save.
-function saveAssignments(updated) {
-    if (navigator.onLine === false) {
-        showMessage(message, "You are offline. Reconnect and try saving again.", true);
-        return false;
-    }
-
-    try {
-        localStorage.setItem(assignmentKey(currentUser), JSON.stringify(updated));
-    } catch {
-        showMessage(message, "Could not save your assignments. Please try again.", true);
-        return false;
-    }
-
-    assignments = updated;
-    renderAssignments();
-    return true;
-}
-
-// Save the current draft. Resetting it after success prevents a repeated click
-// from saving it twice while allowing a new assignment with the same title.
-form.addEventListener("submit", function(event) {
-    event.preventDefault();
-    if (!currentUser) return;
-
-    const title = titleInput.value;
-    const course = courseInput.value;
-    const dueDate = dueDateInput.value;
-    const previous = editingIndex === null ? null : assignments[editingIndex];
-    if (validateTask(title, course, dueDate, today()) === "error") {
-        showMessage(message, "Please enter a valid title, course, and due date.", true);
-        return;
-    }
-
-    const updated = [...assignments];
-    if (previous) {
-        updated[editingIndex] = { ...previous, title, course, dueDate };
-    } else {
-        updated.push({ title, course, dueDate, completed: false });
-    }
-
-    if (saveAssignments(updated)) {
-        resetAssignmentForm();
-        showMessage(message, previous ? "Assignment updated." : "Assignment added.");
-    }
-});
-
-searchInput.addEventListener("input", function() {
-    assignmentList.scrollTop = 0;
-    filterAssignments();
-});
+window.addEventListener("hashchange", route);
 
 // Show one account form at a time and clear feedback from the previous form.
 function showAuthForm(showRegistration) {
-    registerPanel.hidden = !showRegistration;
-    loginPanel.hidden = showRegistration;
-    showMessage(registerMessage, "");
-    showMessage(loginMessage, "");
+  registerPanel.hidden = !showRegistration;
+  loginPanel.hidden = showRegistration;
+  showMessage(registerMessage, "");
+  showMessage(loginMessage, "");
 }
 
-document.getElementById("showRegisterButton").addEventListener("click", function() {
-    loginPassword.value = "";
-    showAuthForm(true);
-    registerEmail.focus();
-});
+// ---------- Data ----------
 
-document.getElementById("showLoginButton").addEventListener("click", function() {
-    registerForm.reset();
-    showAuthForm(false);
-    loginEmail.focus();
-});
+// Fetch assignments from Firestore for the logged-in user.
+async function fetchAssignments() {
+  if (!currentUser) return;
+  try {
+    const q = query(collection(db, "assignments"), where("userId", "==", currentUser.uid));
+    const snapshot = await getDocs(q);
+    if (!currentUser) return; // Signed out while the request was running
+    assignments = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+    renderAll();
+  } catch (error) {
+    console.error("Error fetching assignments:", error);
+    showMessage(message, "Could not load assignments from the cloud.", true);
+  }
+}
 
-// Register a demo account in this browser. The stored password is demo-only.
-registerForm.addEventListener("submit", function(event) {
-    event.preventDefault();
-    if (currentUser || registerPanel.hidden) return;
+// Run a Firestore write, show the result, and reload the list.
+async function runWrite(write, successText) {
+  try {
+    await write();
+    showMessage(message, successText);
+    await fetchAssignments();
+  } catch (error) {
+    console.error("Error updating assignment:", error);
+    showMessage(message, "Could not save to the cloud.", true);
+  }
+}
 
-    const email = registerEmail.value.trim().toLowerCase();
-    const password = document.getElementById("registerPassword").value;
-    if (!email || password.length < 8) {
-        showMessage(registerMessage, "Enter an email and a password of at least 8 characters.", true);
-        return;
-    }
+// ---------- Editor ----------
 
+// Clear the draft after a save or when leaving an account.
+function resetAssignmentForm() {
+  editingId = null;
+  form.reset(); // Also resets the priority dropdown to "No priority"
+  dueDateInput.min = today();
+  editorTitle.textContent = "New assignment";
+  submitButton.textContent = "Add Assignment";
+}
+
+// Load an existing assignment into the editor form.
+function startEditing(task) {
+  editingId = task.id;
+  titleInput.value = task.title;
+  courseInput.value = task.course;
+  dueDateInput.value = task.dueDate;
+  priorityInput.value = task.priority || "";
+  dueDateInput.min = ""; // Allow editing an overdue assignment
+  editorTitle.textContent = "Edit assignment";
+  submitButton.textContent = "Save Changes";
+  showMessage(message, "");
+  location.hash = "#assignmentEditor";
+  route();
+  titleInput.focus();
+}
+
+// ---------- Rendering ----------
+
+// Redraw everything that depends on the assignment list.
+function renderAll() {
+  const sections = [renderOverview, renderQuickList, renderAssignments];
+  for (const render of sections) {
     try {
-        if (localStorage.getItem(accountKey(email)) !== null) {
-            showMessage(registerMessage, "Email already registered.", true);
-            return;
-        }
-        localStorage.setItem(accountKey(email), password);
-    } catch {
-        showMessage(registerMessage, "Could not register. Please try again.", true);
-        return;
+      render();
+    } catch (error) {
+      console.error(`${render.name} failed:`, error);
     }
+  }
+}
+// Update the dashboard stats from the current account's full assignment list.
+function renderOverview() {
+  const start = new Date();
+  const days = new Map();
+  for (let offset = 0; offset < 7; offset++) {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + offset);
+    days.set(dateKey(date), { label: weekdayFormat.format(date), count: 0 });
+  }
 
-    // Return to login with the new email ready for sign-in.
-    registerForm.reset();
-    showAuthForm(false);
-    loginEmail.value = email;
-    showMessage(loginMessage, "Account created. You can now log in.");
-    loginPassword.focus();
+  let completed = 0;
+  let overdue = 0;
+  let upcoming = 0;
+  let dueThisWeek = 0;
+  let nextTask = null;
+  const firstDay = dateKey(start);
+
+  for (const task of assignments) {
+    if (task.completed) {
+      completed++;
+    } else if (task.dueDate < firstDay) {
+      overdue++;
+    } else {
+      upcoming++;
+      if (!nextTask || task.dueDate < nextTask.dueDate) nextTask = task;
+
+      const day = days.get(task.dueDate);
+      if (day) {
+        day.count++;
+        dueThisWeek++;
+      }
+    }
+  }
+
+  document.getElementById("weekTotal").textContent = String(dueThisWeek);
+  renderWeekChart(days, firstDay);
+  renderCompletion(completed, upcoming, overdue);
+
+  document.getElementById("nextTitle").textContent = nextTask ? nextTask.title : "Nothing upcoming";
+  document.getElementById("nextDetails").textContent = nextTask
+    ? nextTask.course + " · " + formatDueDate(nextTask.dueDate)
+    : "Upcoming assignments will appear here.";
+}
+
+function renderWeekChart(days, firstDay) {
+  weekChart.replaceChildren();
+    const maxCount = Math.max(4, ...Array.from(days.values(), (day) => day.count));
+
+  for (const [date, day] of days) {
+    const item = document.createElement("li");
+    item.classList.toggle("today", date === firstDay);
+    item.setAttribute("aria-label", formatDueDate(date) + ": " + day.count + " due");
+
+    const count = document.createElement("span");
+    count.className = "bar-count";
+    count.textContent = String(day.count);
+
+    const track = document.createElement("span");
+    track.className = "bar-track";
+    if (day.count > 0) {
+      const fill = document.createElement("span");
+      fill.className = "bar-fill";
+      fill.style.setProperty("--bar-fill", (day.count / maxCount * 100) + "%");
+      track.appendChild(fill);
+    }
+    const label = document.createElement("span");
+    label.className = "day-label";
+    label.textContent = day.label;
+
+    item.append(count, track, label);
+    weekChart.appendChild(item);
+  }
+}
+
+function renderCompletion(completed, upcoming, overdue) {
+  const total = completed + upcoming + overdue;
+  const completedPercent = total ? completed / total * 100 : 0;
+  const upcomingEnd = total ? (completed + upcoming) / total * 100 : 0;
+
+  completionRing.style.setProperty("--completed-end", completedPercent + "%");
+  completionRing.style.setProperty("--upcoming-end", upcomingEnd + "%");
+  completionRing.style.setProperty("--ring-end", total ? "100%" : "0%");
+  document.getElementById("completionPercent").textContent = Math.round(completedPercent) + "%";
+  document.getElementById("completedCount").textContent = String(completed);
+  document.getElementById("upcomingCount").textContent = String(upcoming);
+  document.getElementById("overdueCount").textContent = String(overdue);
+}
+
+// Apply or remove the strikethrough for a completed assignment's title.
+function styleTitle(element, completed) {
+  element.style.textDecoration = completed ? "line-through" : "";
+  element.style.opacity = completed ? "0.6" : "";
+}
+
+// Dashboard quick view: one row per assignment, with a checkbox, sorted by due date.
+function renderQuickList() {
+  const searchTerm = quickSearchInput.value.trim().toLowerCase();
+
+  const visible = assignments
+    .filter((task) => matchesSearch(task, searchTerm))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  quickList.replaceChildren();
+  for (const task of visible) {
+    quickList.appendChild(createQuickRow(task));
+  }
+
+  quickEmptyMessage.hidden = visible.length > 0;
+  quickEmptyMessage.textContent = assignments.length === 0
+    ? "No assignments yet. Add your first assignment above!"
+    : "No assignments match your search.";
+}
+
+function createQuickRow(task) {
+  const li = document.createElement("li");
+  li.className = "assignment-item";
+
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = Boolean(task.completed);
+  checkbox.setAttribute("aria-label", "Mark " + task.title + " complete");
+  checkbox.addEventListener("change", () => {
+    const ref = doc(db, "assignments", task.id);
+    runWrite(
+      () => updateDoc(ref, { completed: checkbox.checked }),
+      checkbox.checked ? "Marked complete." : "Marked incomplete."
+    );
+  });
+
+  const details = document.createElement("div");
+  details.className = "assignment-details";
+
+  const title = document.createElement("span");
+  title.className = "assignment-title";
+  title.textContent = task.title;
+  styleTitle(title, task.completed);
+
+  const course = document.createElement("span");
+  course.className = "assignment-course";
+  course.textContent = task.course;
+
+  const date = document.createElement("time");
+  date.className = "assignment-date";
+  date.dateTime = task.dueDate;
+  date.textContent = formatDueDate(task.dueDate);
+
+  const priority = document.createElement("span");
+  priority.className = "pill " + (task.priority ? task.priority.toLowerCase() : "unset");
+  priority.textContent = task.priority || "No priority";
+
+  details.append(title, course, date, priority);
+  li.append(checkbox, details);
+  return li;
+}
+
+// Build one table row for the assignments page, with its menus and handlers.
+function createAssignmentRow(task) {
+  const tr = document.createElement("tr");
+
+  const priority = task.priority || "";
+  const priorityClass = priority ? priority.toLowerCase() : "unset";
+  const priorityText = priority || "Set priority";
+  const completeText = task.completed ? "Mark incomplete" : "Mark complete";
+
+  tr.innerHTML = `
+    <td class="task-title" style="font-weight: 500;">${escapeHtml(task.title)}</td>
+    <td><span class="pill">${escapeHtml(task.course)}</span></td>
+    <td>
+      <div class="dropdown">
+        <span class="pill ${priorityClass} priority-trigger">${escapeHtml(priorityText)}</span>
+        <div class="dropdown-content priority-menu">
+          <button type="button" data-val="High">High</button>
+          <button type="button" data-val="Medium">Medium</button>
+          <button type="button" data-val="Low">Low</button>
+        </div>
+      </div>
+    </td>
+    <td style="color: #666;">${escapeHtml(formatDueDate(task.dueDate))}</td>
+    <td>
+      <div class="dropdown">
+        <button class="dots-btn" type="button" aria-label="Assignment actions">⋮</button>
+        <div class="dropdown-content action-menu">
+          <button class="complete-btn" type="button">${completeText}</button>
+          <button class="edit-btn" type="button">Edit</button>
+          <button class="delete-btn" type="button" style="color: red;">Delete</button>
+        </div>
+      </div>
+    </td>
+  `;
+
+  styleTitle(tr.querySelector(".task-title"), task.completed);
+
+  // Priority menu
+  const priorityMenu = tr.querySelector(".priority-menu");
+  tr.querySelector(".priority-trigger").addEventListener("click", (e) => {
+    e.stopPropagation();
+    priorityMenu.classList.toggle("show");
+  });
+  priorityMenu.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ref = doc(db, "assignments", task.id);
+      runWrite(() => updateDoc(ref, { priority: btn.dataset.val }), "Priority updated.");
+    });
+  });
+
+  // Actions menu
+  const actionMenu = tr.querySelector(".action-menu");
+  tr.querySelector(".dots-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    actionMenu.classList.toggle("show");
+  });
+
+  tr.querySelector(".complete-btn").addEventListener("click", () => {
+    const ref = doc(db, "assignments", task.id);
+    runWrite(
+      () => updateDoc(ref, { completed: !task.completed }),
+      task.completed ? "Marked incomplete." : "Marked complete."
+    );
+  });
+
+  tr.querySelector(".edit-btn").addEventListener("click", () => {
+    actionMenu.classList.remove("show");
+    startEditing(task);
+  });
+
+  tr.querySelector(".delete-btn").addEventListener("click", () => {
+    if (!confirm("Delete this assignment?")) return;
+    runWrite(() => deleteDoc(doc(db, "assignments", task.id)), "Assignment deleted.");
+  });
+
+  return tr;
+}
+
+// Render the assignments page table from the current search and priority filter.
+function renderAssignments() {
+  const searchTerm = pageSearchInput.value.trim().toLowerCase();
+
+  const visible = assignments.filter((task) => {
+    const matchesPriority = priorityFilter === "All" || task.priority === priorityFilter;
+    return matchesSearch(task, searchTerm) && matchesPriority;
+  });
+
+  pageAssignmentList.replaceChildren();
+  for (const task of visible) {
+    pageAssignmentList.appendChild(createAssignmentRow(task));
+  }
+
+  pageEmptyMessage.hidden = visible.length > 0;
+  pageEmptyMessage.textContent = assignments.length === 0
+    ? "No assignments yet. Add one from the overview."
+    : "No assignments match your search or filter.";
+
+  filterButton.textContent = priorityFilter === "All" ? "Filter ▾" : "Filter: " + priorityFilter + " ▾";
+}
+
+// ---------- Event listeners ----------
+
+// Close open dropdowns when clicking anywhere else.
+window.addEventListener("click", () => {
+  document.querySelectorAll(".dropdown-content.show").forEach((menu) => {
+    menu.classList.remove("show");
+  });
 });
 
-// Open the dashboard only after checking the password and loading this account.
-loginForm.addEventListener("submit", function(event) {
-    event.preventDefault();
-    if (currentUser || loginPanel.hidden) return;
+// Filter menu
+filterButton.addEventListener("click", (e) => {
+  e.stopPropagation();
+  filterMenu.classList.toggle("show");
+});
 
-    const email = loginEmail.value.trim().toLowerCase();
-    const password = loginPassword.value;
-    try {
-        if (!email || !password || localStorage.getItem(accountKey(email)) !== password) {
-            showMessage(loginMessage, "Invalid email or password.", true);
-            return;
-        }
-        assignments = loadAssignments(email);
-    } catch {
-        showMessage(loginMessage, "Could not open your account. Check browser storage and try again.", true);
-        return;
+filterMenu.querySelectorAll("button[data-priority]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    priorityFilter = btn.dataset.priority;
+    filterMenu.classList.remove("show");
+    renderAssignments();
+  });
+});
+
+// Search on the dashboard and on the assignments page
+quickSearchInput.addEventListener("input", renderQuickList);
+pageSearchInput.addEventListener("input", renderAssignments);
+
+// Save assignment (add or edit)
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentUser) return;
+
+  const title = titleInput.value.trim();
+  const course = courseInput.value.trim();
+  const dueDate = dueDateInput.value;
+  const priority = priorityInput.value; // "" means no priority
+
+  // validation.js loads before app.js, so its functions are available here.
+  let isValid;
+  if (editingId) {
+      isValid = window.validateTitle(title) && window.validateCourse(course) && window.isCalendarDate(dueDate);
+  } else {
+      isValid = window.validateTask(title, course, dueDate, today()) === "valid";
+  } 
+
+  if (!isValid) {
+    showMessage(message, "Please enter a valid title, course, and due date. New due dates can't be in the past.", true);
+    return;
+  }
+
+  submitButton.disabled = true;
+  submitButton.textContent = "Saving...";
+
+  try {
+    if (editingId) {
+      await updateDoc(doc(db, "assignments", editingId), { title, course, dueDate, priority });
+      showMessage(message, "Assignment updated.");
+    } else {
+      await addDoc(collection(db, "assignments"), {
+        title,
+        course,
+        dueDate,
+        priority,
+        completed: false,
+        userId: currentUser.uid
+      });
+      showMessage(message, "Assignment added.");
     }
 
-    currentUser = email;
-    accountEmail.textContent = email;
-    accountInitial.textContent = email[0].toUpperCase();
+    resetAssignmentForm();
+    await fetchAssignments();
+  } catch (error) {
+    console.error("Error saving assignment:", error);
+    showMessage(message, "Could not save to the cloud.", true);
+  } finally {
+    submitButton.disabled = false;
+    submitButton.textContent = editingId ? "Save Changes" : "Add Assignment";
+  }
+}); 
+
+// Switch between login and register
+document.getElementById("showRegisterButton").addEventListener("click", () => {
+  loginPassword.value = "";
+  showAuthForm(true);
+  registerEmail.focus();
+});
+
+document.getElementById("showLoginButton").addEventListener("click", () => {
+  registerForm.reset();
+  showAuthForm(false);
+  loginEmail.focus();
+});
+
+// REGISTER
+registerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (currentUser || registerPanel.hidden) return;
+
+  const email = registerEmail.value.trim().toLowerCase();
+  const password = registerPassword.value;
+
+  if (!email || password.length < 8) {
+    showMessage(registerMessage, "Enter an email and a password of at least 8 characters.", true);
+    return;
+  }
+
+  try {
+    const username = email.split("@")[0];
+    // Firebase signs the new user in, so the auth listener switches to the dashboard.
+    await registerUser(email, password, username);
+    registerForm.reset();
+  } catch (error) {
+    showMessage(registerMessage, friendlyAuthError(error), true);
+  }
+});
+
+// LOGIN
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (currentUser || loginPanel.hidden) return;
+
+  const email = loginEmail.value.trim().toLowerCase();
+  const password = loginPassword.value;
+
+  try {
+    // The auth listener handles the view change.
+    await loginUser(email, password);
     loginForm.reset();
     registerForm.reset();
-    showMessage(loginMessage, "");
-    showMessage(registerMessage, "");
-    resetAssignmentForm();
-    renderAssignments();
-    auth.hidden = true;
-    dashboard.hidden = false;
-    document.getElementById("overviewHeading").focus({ preventScroll: true });
+  } catch (error) {
+    showMessage(loginMessage, friendlyAuthError(error, "Invalid email or password."), true);
+  }
 });
 
-// Clear the previous account's rows, messages, search, and draft on logout.
-document.getElementById("logoutButton").addEventListener("click", function() {
+// LOGOUT
+document.getElementById("logoutButton").addEventListener("click", () => {
+  logoutUser();
+});
+
+// AUTH STATE: decides the initial view and reacts to login and logout.
+setupAuthListener(
+  (user) => {
+    currentUser = user;
+    accountEmail.textContent = user.email;
+    accountInitial.textContent = user.email.charAt(0).toUpperCase();
+
+    resetAssignmentForm();
+    showMessage(message, "");
+    route();
+    fetchAssignments();
+
+    if (!dashboard.hidden) {
+      document.getElementById("overviewHeading").focus({ preventScroll: true });
+    }
+  },
+  () => {
     currentUser = null;
+    assignments = [];
+    editingId = null;
+    priorityFilter = "All";
     accountEmail.textContent = "";
     accountInitial.textContent = "";
-    assignments = [];
-    searchInput.value = "";
+    quickSearchInput.value = "";
+    pageSearchInput.value = "";
+
     resetAssignmentForm();
-    renderAssignments();
+    renderAll();
     showMessage(message, "");
-    dashboard.hidden = true;
-    auth.hidden = false;
+
+    route();
     showAuthForm(false);
-    showMessage(loginMessage, "Logged out.");
     loginEmail.focus();
-});
-
-// Refresh the current list if the same account saves in another tab.
-window.addEventListener("storage", function(event) {
-    if (!currentUser || event.key !== assignmentKey(currentUser)) return;
-
-    try {
-        assignments = loadAssignments(currentUser);
-        const wasEditing = editingIndex !== null;
-        if (wasEditing) resetAssignmentForm();
-        renderAssignments();
-        if (wasEditing) showMessage(message, "Assignments changed in another tab. Open the assignment again.");
-    } catch {
-        showMessage(message, "Could not reload assignments from browser storage.", true);
-    }
-});
+  }
+);

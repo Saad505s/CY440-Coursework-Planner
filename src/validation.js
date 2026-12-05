@@ -1,38 +1,29 @@
-// Require a nonblank title and enforce the 100-character limit.
+// validation.js
 function validateTitle(title) {
-  return typeof title === "string" &&
-    title.trim().length > 0 &&
-    title.length <= 100;
+    return title.length > 0;
 }
 
-// Compare real calendar dates in the same YYYY-MM-DD format.
-function isCalendarDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false;
-  }
-
-  const date = new Date(value + "T00:00:00Z");
-  return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+function validateCourse(course) {
+    return course.length > 0;
 }
 
-function validateDueDate(dueDate, today) {
-  return isCalendarDate(dueDate) && isCalendarDate(today) && dueDate >= today;
+function isCalendarDate(dateString) {
+    return !isNaN(Date.parse(dateString));
 }
 
-// Require a nonblank course name.
-function validateCourse(courseName) {
-  return typeof courseName === "string" && courseName.trim().length > 0;
-}
-
-// Keep the same result values for browser and Node callers.
-function validateTask(title, courseName, dueDate, today) {
-  if (validateTitle(title) && validateCourse(courseName) && validateDueDate(dueDate, today)) {
+// This is what app.js is looking for!
+function validateTask(title, course, dueDate, todayStr) {
+    if (!title || !course || !dueDate) return "error";
+    
+    // Check if the new due date is in the past compared to today
+    if (dueDate < todayStr) {
+        return "error";
+    }
+    
     return "valid";
-  }
-  return "error";
 }
-
-// Make the same validation available to Jest.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = { validateTitle, validateDueDate, validateCourse, validateTask };
-}
+// Attach to window so app.js (which is a module) can access it
+window.validateTask = validateTask;
+window.validateTitle = validateTitle;
+window.validateCourse = validateCourse;
+window.isCalendarDate = isCalendarDate;
