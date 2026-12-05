@@ -289,7 +289,7 @@ input:focus {
 
 .sidebar {
     background: #0d120f;
-    border: 1px solid #000000;
+    border: 1px none #000000;
     background-color: rgba(0, 0, 0, 0);
 }
 
@@ -315,32 +315,34 @@ input:focus {
 
 .nav-link,
 .logout {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 40px;
-    padding: 8px 8px 8px 24px;
-    border-radius: 3px;
-    color: white;
-    font-size: .88rem;
-    text-align: left;
-    border: #000000;
-    background-color: #000000;
-}
-
-.nav-link span,
-.logout span {
-    width: 19px;
-    flex: 0 0 19px;
-    color: rgba(255, 255, 255, 0);
-    font-size: 1.12rem;
-    text-align: center;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 8px !important;
+    min-height: 40px !important;
+    padding: 8px 15px !important;
+    border-radius: 6px !important;
+    color: white !important;
+    font-size: .88rem !important;
+    text-align: center !important;
+    border: 1px solid #000000 !important;
+    background-color: #000000 !important;
+    transition: background-color 0.2s ease !important;
 }
 
 .nav-link:hover,
 .logout:hover {
-    color: var(--text);
-    background: grey;
+    background-color: #333333;
+    cursor: pointer;
+}
+
+.nav-link span,
+.logout span {
+    width: 2px;
+    flex: 0 0 19px;
+    color: rgba(255, 255, 255, 0);
+    font-size: 1.12rem;
+    text-align: center;
 }
 
 .workspace:not(:has(#assignments:target, #assignmentEditor:target)) .nav-overview,
@@ -913,18 +915,15 @@ input:focus {
     }
 
     .sidebar {
-        border-right: 0;
-        border-bottom: 1px solid #222c27;
+        border-right: #000000;
+        outline: #000000;
+        box-shadow: none !important;
     }
 
     .sidebar-content {
-        position: static;
-        flex-flow: row wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        min-height: 0;
-        padding: 12px;
+        border-right: #000000;
+        outline: #000000;
+        background: transparent !important;
     }
 
     .sidebar .wordmark {
