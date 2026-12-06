@@ -1,29 +1,40 @@
 // validation.js
 function validateTitle(title) {
-    return title.length > 0;
+    const trimmed = title.trim();
+    return trimmed.length > 0 && trimmed.length <= 100;
 }
 
 function validateCourse(course) {
-    return course.length > 0;
+    return course.trim().length > 0;
 }
 
+// True only for a real date written as YYYY-MM-DD
 function isCalendarDate(dateString) {
-    return !isNaN(Date.parse(dateString));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString)) return false;
+    const date = new Date(dateString + "T00:00:00Z");
+    return !isNaN(date.getTime()) && date.toISOString().startsWith(dateString);
 }
 
-// This is what app.js is looking for!
-function validateTask(title, course, dueDate, todayStr) {
-    if (!title || !course || !dueDate) return "error";
-    
-    // Check if the new due date is in the past compared to today
-    if (dueDate < todayStr) {
-        return "error";
-    }
-    
-    return "valid";
+function validateDueDate(dueDate, todayStr) {
+    return isCalendarDate(dueDate) && dueDate >= todayStr;
 }
-// Attach to window so app.js (which is a module) can access it
-window.validateTask = validateTask;
-window.validateTitle = validateTitle;
-window.validateCourse = validateCourse;
-window.isCalendarDate = isCalendarDate;
+
+function validateTask(title, course, dueDate, todayStr) {
+    const ok = validateTitle(title) &&
+        validateCourse(course) &&
+        validateDueDate(dueDate, todayStr);
+    return ok ? "valid" : "error";
+}
+
+// Browser: attach to window so app.js can use these
+if (typeof window !== "undefined") {
+    window.validateTask = validateTask;
+    window.validateTitle = validateTitle;
+    window.validateCourse = validateCourse;
+    window.isCalendarDate = isCalendarDate;
+}
+
+// Tests (Node): export the functions
+if (typeof module !== "undefined") {
+    module.exports = { validateTitle, validateCourse, isCalendarDate, validateDueDate, validateTask };
+}

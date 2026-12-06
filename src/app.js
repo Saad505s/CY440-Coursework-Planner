@@ -457,7 +457,10 @@ function renderAssignments() {
   const searchTerm = pageSearchInput ? pageSearchInput.value.trim().toLowerCase() : "";
 
   const visible = assignments.filter((task) => {
-    const matchesPriority = priorityFilter === "All" || task.priority === priorityFilter;
+     const matchesPriority = priorityFilter === "All" ||
+      (priorityFilter === "Overdue"
+        ? !task.completed && task.dueDate < today()
+        : task.priority === priorityFilter);
     return matchesSearch(task, searchTerm) && matchesPriority;
   });
 
