@@ -3,7 +3,8 @@ import {
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
   signOut,
-  onAuthStateChanged 
+  onAuthStateChanged, 
+  sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import { 
   doc, 
@@ -67,4 +68,9 @@ export function setupAuthListener(onLogin, onLogout) {
       onLogout();
     }
   });
+}
+
+// 5. Send email for forgotten passwords
+export async function resetPassword(email) {
+  return sendPasswordResetEmail(auth, email);
 }
