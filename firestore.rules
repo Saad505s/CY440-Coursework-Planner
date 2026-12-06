@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Rules for assignments collection
+    match /assignments/{assignmentId} {
+      // Read: only allow if the document's userId equals the current logged-in user's uid
+      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+      
+      // Create: force the userId field in the submitted data to equal the current user's uid
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      
+           // Update: must own it, and cannot change who owns it
+      allow update: if request.auth != null
+        && request.auth.uid == resource.data.userId
+        && request.resource.data.userId == resource.data.userId;
+
+      // Delete: must own it
+      allow delete: if request.auth != null && request.auth.uid == resource.data.userId;
+    }
+    
+    // Rules for users collection (optional, but recommended to prevent others from tampering with your profile)
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}
