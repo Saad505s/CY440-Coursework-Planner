@@ -6,6 +6,7 @@
 2. Saad Alqahtani
 3. Payne Hawkins
 4. Cooper Glenn
+5. Anish Singh
 
 ## Project Abstract
 
