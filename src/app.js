@@ -1,5 +1,5 @@
 // src/app.js
-import { registerUser, loginUser, logoutUser, setupAuthListener } from './auth.js';
+import { registerUser, loginUser, logoutUser, setupAuthListener, resetPassword } from './auth.js';
 import { db } from './firebase.js';
 import {
   collection,
@@ -575,6 +575,24 @@ document.getElementById("showLoginButton").addEventListener("click", () => {
   registerForm.reset();
   showAuthForm(false);
   loginEmail.focus();
+});
+
+// FORGOT PASSWORD
+document.getElementById("forgotPasswordButton").addEventListener("click", async () => {
+  const email = loginEmail.value.trim().toLowerCase();
+
+  if (!email) {
+    showMessage(loginMessage, "Enter your email address first.", true);
+    loginEmail.focus();
+    return;
+  }
+
+  try {
+    await resetPassword(email);
+    showMessage(loginMessage, "If an account exists for that email, a reset link has been sent.");
+  } catch (error) {
+    showMessage(loginMessage, friendlyAuthError(error), true);
+  }
 });
 
 // REGISTER
